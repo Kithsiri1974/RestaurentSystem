@@ -47,6 +47,33 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+function escapeJsSingle(str) {
+  return String(str ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/"/g, '&quot;');
+}
+
+async function fetchJsonSafe(url, options = {}) {
+  const response = await fetch(url, options);
+  const rawText = await response.text();
+  let data = {};
+
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch (_) {
+      data = {
+        error: response.ok
+          ? 'Invalid JSON response from server.'
+          : `HTTP ${response.status} (${response.statusText || 'Request failed'})`
+      };
+    }
+  }
+
+  return { response, data };
+}
+
 function isHandoverStatus(rawStatus) {
   const normalized = String(rawStatus || '')
     .trim()
@@ -74,31 +101,34 @@ document.addEventListener('DOMContentLoaded', () => {
   syncKotDrawerHeader('0');
 
   const handleLogin = async () => {
-    const code = userCodeInput.value.trim();
+    const code = userCodeInput ? userCodeInput.value.trim() : '';
     if (!code) {
-      loginError.innerText = "Please enter an access code.";
-      loginError.style.display = 'block';
+      if (loginError) {
+        loginError.innerText = 'Please enter an access code.';
+        loginError.style.display = 'block';
+      }
       return;
     }
 
     try {
-      loginBtn.disabled = true;
-      loginBtn.innerText = "VERIFYING...";
-      loginError.style.display = 'none';
+      if (loginBtn) {
+        loginBtn.disabled = true;
+        loginBtn.innerText = 'VERIFYING...';
+      }
+      if (loginError) loginError.style.display = 'none';
 
-      const response = await fetch('/api/verify-code', {
+      const { response, data: result } = await fetchJsonSafe('/api/verify-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code })
       });
 
-      const result = await response.json();
-      console.log("Login Response:", result);
+      console.log('Login Response:', response.status, result);
 
       if (response.ok && result.success) {
         currentUserCode = result.code;
         currentUserName = result.user;
-        loginModal.style.display = 'none';
+        if (loginModal) loginModal.style.display = 'none';
         syncKotDrawerHeader();
 
         // Load application data after successful login
@@ -111,17 +141,21 @@ document.addEventListener('DOMContentLoaded', () => {
           const border = activeTab.getAttribute('data-border');
           loadCategoryData(itemType, glow, border);
         }
-      } else {
-        loginError.innerText = result.error || "Invalid access code.";
+      } else if (loginError) {
+        loginError.innerText = result.error || `Verification failed (HTTP ${response.status}).`;
         loginError.style.display = 'block';
       }
     } catch (err) {
-      console.error("Login Network Error:", err);
-      loginError.innerText = "Network error. Could not verify code.";
-      loginError.style.display = 'block';
+      console.error('Login Network Error:', err);
+      if (loginError) {
+        loginError.innerText = 'Network error. Could not verify code.';
+        loginError.style.display = 'block';
+      }
     } finally {
-      loginBtn.disabled = false;
-      loginBtn.innerText = "ENTER SYSTEM";
+      if (loginBtn) {
+        loginBtn.disabled = false;
+        loginBtn.innerText = 'ENTER SYSTEM';
+      }
     }
   };
 
@@ -157,18 +191,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!tableNo) return;
 
       try {
-        const response = await fetch(`/api/table-status/${encodeURIComponent(tableNo)}`);
-        const data = await response.json();
-
-        if (data.success && data.headcount) {
-          headcountInput.value = data.headcount;
-          headcountInput.readOnly = false;
-        } else {
+        const { response, data } = await fetchJsonSafe(`/api/table-status/${encodeURIComponent(tableNo)}`);
+        if (response.ok && data.success && data.headcount) {
+          if (headcountInput) {
+            headcountInput.value = data.headcount;
+            headcountInput.readOnly = false;
+          }
+        } else if (headcountInput) {
           headcountInput.value = '';
           headcountInput.readOnly = false;
         }
       } catch (err) {
-        console.error("Failed to fetch table headcount:", err);
+        console.error('Failed to fetch table headcount:', err);
       } finally {
         if (headcountInput) {
           headcountInput.focus();
@@ -182,10 +216,12 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // BILL DRAWER TOGGLE (RIGHT SIDE)
-toggleBillBtn.addEventListener('click', () => {
-  billPanel.classList.toggle('active');
-  toggleBillBtn.classList.toggle('active');
-});
+if (toggleBillBtn && billPanel) {
+  toggleBillBtn.addEventListener('click', () => {
+    billPanel.classList.toggle('active');
+    toggleBillBtn.classList.toggle('active');
+  });
+}
 
 // KOT DRAWER TOGGLE (LEFT SIDE)
 function setKotDrawerOpen(open) {
@@ -330,10 +366,9 @@ async function loadPendingKots() {
     const queryString = params.toString();
     const url = queryString ? `/api/pending-kots?${queryString}` : '/api/pending-kots';
 
-    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+    const { response: res, data } = await fetchJsonSafe(url, { method: 'GET', cache: 'no-store' });
+    if (!res.ok) throw new Error(data.error || `HTTP error! status: ${res.status}`);
 
-    const data = await res.json();
     const rawKots = Array.isArray(data) ? data : (data.kots || []);
 
     const tableMap = new Map();
@@ -420,7 +455,7 @@ async function markKotItemServed(encodedGroupKey, itemIdx, btnEl, statusBadgeId)
       btnEl.textContent = 'SAVING...';
     }
 
-    const res = await fetch('/api/kot/serve-item', {
+    const { response: res, data: result } = await fetchJsonSafe('/api/kot/serve-item', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -434,12 +469,10 @@ async function markKotItemServed(encodedGroupKey, itemIdx, btnEl, statusBadgeId)
       })
     });
 
-    const result = await res.json().catch(() => ({}));
     if (!res.ok || result.success === false) {
       throw new Error(result.error || `HTTP error! status: ${res.status}`);
     }
 
-    // Update local state immediately
     item.status = result.item?.status || 'SERVED';
     if (result.item?.row_id) {
       item.id = result.item.row_id;
@@ -449,7 +482,6 @@ async function markKotItemServed(encodedGroupKey, itemIdx, btnEl, statusBadgeId)
       window.markKotItemServedUI(btnEl, statusBadgeId);
     }
 
-    // Re-render so "Close the table" appears when all items in the group are SERVED
     renderGroupedKots();
   } catch (err) {
     console.error('Mark KOT Item Served Error:', err);
@@ -463,27 +495,32 @@ async function markKotItemServed(encodedGroupKey, itemIdx, btnEl, statusBadgeId)
 
 function selectPayment(method) {
   selectedPaymentMethod = method;
-  document.getElementById('pay-cash-btn').classList.toggle('active', method === 'cash');
-  document.getElementById('pay-card-btn').classList.toggle('active', method === 'card');
+  const cashBtn = document.getElementById('pay-cash-btn');
+  const cardBtn = document.getElementById('pay-card-btn');
+  if (cashBtn) cashBtn.classList.toggle('active', method === 'cash');
+  if (cardBtn) cardBtn.classList.toggle('active', method === 'card');
 }
 
 function setEnteredStatus(entered) {
   isAlreadyEntered = entered;
 
-  document.getElementById('entered-yes-btn').classList.toggle('active', entered);
-  document.getElementById('entered-no-btn').classList.toggle('active', !entered);
+  const yesBtn = document.getElementById('entered-yes-btn');
+  const noBtn = document.getElementById('entered-no-btn');
+  if (yesBtn) yesBtn.classList.toggle('active', entered);
+  if (noBtn) noBtn.classList.toggle('active', !entered);
 
   const tableBox = document.getElementById('table-box');
   const reachTimeBox = document.getElementById('reach-time-box');
+  const reachTimeInput = document.getElementById('reach-time-input');
   const headcountInput = document.getElementById('headcount-input');
 
   if (entered) {
-    tableBox.style.display = 'flex';
-    reachTimeBox.style.display = 'none';
-    document.getElementById('reach-time-input').value = '';
+    if (tableBox) tableBox.style.display = 'flex';
+    if (reachTimeBox) reachTimeBox.style.display = 'none';
+    if (reachTimeInput) reachTimeInput.value = '';
   } else {
-    tableBox.style.display = 'none';
-    reachTimeBox.style.display = 'flex';
+    if (tableBox) tableBox.style.display = 'none';
+    if (reachTimeBox) reachTimeBox.style.display = 'flex';
     const tableNoInput = document.getElementById('table-no-input');
     if (tableNoInput) tableNoInput.value = '';
     if (headcountInput) {
@@ -522,34 +559,37 @@ function getValidPrice(item) {
 }
 
 async function loadTodaySpecial() {
-  try {
-    const res = await fetch(`/api/stock-mast?td_special=yes`);
-    if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+  if (!todaySpecialTrack) return;
 
-    const data = await res.json();
-    const specials = data || [];
+  try {
+    const { response: res, data } = await fetchJsonSafe('/api/stock-mast?td_special=yes');
+    if (!res.ok) throw new Error(data.error || `HTTP error! status: ${res.status}`);
+
+    const specials = Array.isArray(data) ? data : [];
 
     if (specials.length === 0) {
       todaySpecialTrack.innerHTML = '<div class="status-msg" style="font-size:11px; padding-left:15px;">No specials available</div>';
       return;
     }
 
+    const fallbackImg = 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=500&auto=format&fit=crop&q=80';
+
     const buildItemHTML = (item) => {
       const rawPrice = getValidPrice(item);
       const priceDisplay = rawPrice.toFixed(2);
-      const safeName = item.item_name.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+      const name = item.item_name || '';
       const itemType = item.item_type || '';
-      const itemCat = (item.item_cat || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+      const itemCat = item.item_cat || '';
 
       return `
-        <div class="special-item-card" 
+        <div class="special-item-card"
              style="cursor: pointer;"
-             onclick="selectSpecialItem('${safeName}', '${itemType}', '${itemCat}')">
-          <img class="special-img" src="${item.pic_link || 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=500&auto=format&fit=crop&q=80'}" 
-               alt="${item.item_name}" 
-               onerror="this.src='https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=500&auto=format&fit=crop&q=80'" />
+             onclick="selectSpecialItem('${escapeJsSingle(name)}', '${escapeJsSingle(itemType)}', '${escapeJsSingle(itemCat)}')">
+          <img class="special-img" src="${escapeHtml(item.pic_link || fallbackImg)}"
+               alt="${escapeHtml(name)}"
+               onerror="this.src='${fallbackImg}'" />
           <div class="special-info">
-            <span class="special-name" title="${item.item_name}">${item.item_name}</span>
+            <span class="special-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
             <span class="special-price">Rs. ${priceDisplay}</span>
           </div>
         </div>
@@ -562,9 +602,8 @@ async function loadTodaySpecial() {
     const totalItems = specials.length * 2;
     const speedInSeconds = Math.max(15, totalItems * 3);
     todaySpecialTrack.style.animationDuration = `${speedInSeconds}s`;
-
   } catch (err) {
-    console.error("Today Special Fetch Error:", err);
+    console.error('Today Special Fetch Error:', err);
     todaySpecialTrack.innerHTML = '<div class="status-msg" style="font-size:11px; padding-left:15px;">Failed to load specials.</div>';
   }
 }
@@ -584,7 +623,7 @@ async function selectSpecialItem(itemName, itemType, itemCat) {
     await loadCategoryData(itemType, glow, border);
   }
 
-  if (itemCat) {
+  if (itemCat && subCatContainer) {
     const subCatTabs = subCatContainer.querySelectorAll('.sub-cat-item');
     subCatTabs.forEach(sub => {
       if (sub.innerText.trim().toLowerCase() === itemCat.trim().toLowerCase()) {
@@ -594,10 +633,11 @@ async function selectSpecialItem(itemName, itemType, itemCat) {
   }
 
   setTimeout(() => {
+    if (!gridContainer) return;
     const cards = gridContainer.querySelectorAll('.category-card');
     cards.forEach(card => {
       const nameEl = card.querySelector('.category-name');
-      if (nameEl && nameEl.innerText.trim().toLowerCase() === itemName.trim().toLowerCase()) {
+      if (nameEl && nameEl.innerText.trim().toLowerCase() === String(itemName).trim().toLowerCase()) {
         card.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
         card.style.transition = 'all 0.3s ease';
@@ -615,42 +655,44 @@ async function selectSpecialItem(itemName, itemType, itemCat) {
 
 async function loadCategoryData(type, glowColor, borderColor) {
   try {
-    dashboardContainer.style.boxShadow = `0 0 30px ${glowColor}`;
-    dashboardContainer.style.borderColor = borderColor;
+    if (dashboardContainer) {
+      dashboardContainer.style.boxShadow = `0 0 30px ${glowColor}`;
+      dashboardContainer.style.borderColor = borderColor;
+    }
 
-    subCatContainer.innerHTML = '<div class="status-msg">Loading...</div>';
-    gridContainer.innerHTML = '<div class="status-msg">Loading...</div>';
+    if (subCatContainer) subCatContainer.innerHTML = '<div class="status-msg">Loading...</div>';
+    if (gridContainer) gridContainer.innerHTML = '<div class="status-msg">Loading...</div>';
 
-    const res = await fetch(`/api/stock-mast?item_type=${type}`);
-    if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+    const { response: res, data } = await fetchJsonSafe(`/api/stock-mast?item_type=${encodeURIComponent(type || '')}`);
+    if (!res.ok) throw new Error(data.error || `HTTP error! status: ${res.status}`);
 
-    const data = await res.json();
-    allCurrentData = data;
+    allCurrentData = Array.isArray(data) ? data : [];
 
-    if (!data || data.length === 0) {
-      subCatContainer.innerHTML = '<div class="status-msg">No categories</div>';
-      gridContainer.innerHTML = '<div class="status-msg">No items found.</div>';
+    if (allCurrentData.length === 0) {
+      if (subCatContainer) subCatContainer.innerHTML = '<div class="status-msg">No categories</div>';
+      if (gridContainer) gridContainer.innerHTML = '<div class="status-msg">No items found.</div>';
       return;
     }
 
-    const categories = [...new Set(data.map(item => item.item_cat))].filter(Boolean);
+    const categories = [...new Set(allCurrentData.map(item => item.item_cat))].filter(Boolean);
 
-    subCatContainer.innerHTML = categories.map((cat, idx) => `
-      <div class="sub-cat-item ${idx === 0 ? 'active' : ''}" onclick="filterBySubCat('${cat}', this)">
-        ${cat}
-      </div>
-    `).join('');
-
-    if (categories.length > 0) {
-      filterBySubCat(categories[0], subCatContainer.querySelector('.sub-cat-item'));
-    } else {
-      renderCards(data);
+    if (subCatContainer) {
+      subCatContainer.innerHTML = categories.map((cat, idx) => `
+        <div class="sub-cat-item ${idx === 0 ? 'active' : ''}" onclick="filterBySubCat('${escapeJsSingle(cat)}', this)">
+          ${escapeHtml(cat)}
+        </div>
+      `).join('');
     }
 
+    if (categories.length > 0 && subCatContainer) {
+      filterBySubCat(categories[0], subCatContainer.querySelector('.sub-cat-item'));
+    } else {
+      renderCards(allCurrentData);
+    }
   } catch (err) {
-    console.error("Fetch Error:", err);
-    subCatContainer.innerHTML = '<div class="status-msg">Error</div>';
-    gridContainer.innerHTML = `<div class="status-msg">Failed to load data.</div>`;
+    console.error('Fetch Error:', err);
+    if (subCatContainer) subCatContainer.innerHTML = '<div class="status-msg">Error</div>';
+    if (gridContainer) gridContainer.innerHTML = '<div class="status-msg">Failed to load data.</div>';
   }
 }
 
@@ -667,11 +709,11 @@ function changeQty(itemName, sizeStr, priceVal, delta, itCode) {
   const inputEl = document.getElementById(`qty-${cartKey}`);
   const rowEl = document.getElementById(`row-${cartKey}`);
 
-  let currentQty = parseInt(inputEl.value) || 0;
+  let currentQty = inputEl ? (parseInt(inputEl.value, 10) || 0) : (cart[cartKey]?.qty || 0);
   currentQty += delta;
   if (currentQty < 0) currentQty = 0;
 
-  inputEl.value = currentQty;
+  if (inputEl) inputEl.value = currentQty;
 
   if (currentQty > 0) {
     cart[cartKey] = { name: itemName, size: sizeStr, price: priceVal, qty: currentQty, it_code: itCode || itemName };
@@ -687,26 +729,28 @@ function changeQty(itemName, sizeStr, priceVal, delta, itCode) {
 async function placeOrder() {
   const keys = Object.keys(cart);
   if (keys.length === 0) {
-    alert("Please add at least one item to place an order.");
+    alert('Please add at least one item to place an order.');
     return;
   }
 
-  const rawPhoneNo = document.getElementById('phone-no-input').value.replace(/\s+/g, '').trim();
-  const reachTime = document.getElementById('reach-time-input').value;
+  const phoneInput = document.getElementById('phone-no-input');
+  const reachTimeInput = document.getElementById('reach-time-input');
   const tableNoInput = document.getElementById('table-no-input');
+  const headcountInput = document.getElementById('headcount-input');
+
+  const rawPhoneNo = phoneInput ? phoneInput.value.replace(/\s+/g, '').trim() : '';
+  const reachTime = reachTimeInput ? reachTimeInput.value : '';
   const tableNo = tableNoInput ? tableNoInput.value.trim() : '';
-  const headcountVal = document.getElementById('headcount-input').value.trim();
+  const headcountVal = headcountInput ? headcountInput.value.trim() : '';
 
   if (isAlreadyEntered) {
     if (!tableNo) {
-      alert("Enter Table No.");
+      alert('Enter Table No.');
       return;
     }
-  } else {
-    if (!rawPhoneNo || !reachTime) {
-      alert("Enter Tel No & Reach Time");
-      return;
-    }
+  } else if (!rawPhoneNo || !reachTime) {
+    alert('Enter Tel No & Reach Time');
+    return;
   }
 
   const placeOrderBtn = document.getElementById('btn-place-order');
@@ -720,18 +764,18 @@ async function placeOrder() {
   }));
 
   try {
-    placeOrderBtn.disabled = true;
-    placeOrderBtn.innerText = "SAVING...";
+    if (placeOrderBtn) {
+      placeOrderBtn.disabled = true;
+      placeOrderBtn.innerText = 'SAVING...';
+    }
 
-    const response = await fetch('/api/place-order', {
+    const { response, data: result } = await fetchJsonSafe('/api/place-order', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         alreadyEntered: isAlreadyEntered,
         tableNo: isAlreadyEntered ? tableNo : null,
-        headcount: isAlreadyEntered && headcountVal ? parseInt(headcountVal) : null,
+        headcount: isAlreadyEntered && headcountVal ? parseInt(headcountVal, 10) : null,
         reachTime: !isAlreadyEntered ? reachTime : null,
         phoneNo: rawPhoneNo,
         paymentMethod: selectedPaymentMethod,
@@ -740,42 +784,40 @@ async function placeOrder() {
       })
     });
 
-    const result = await response.json();
-
     if (response.ok && result.success) {
       alert(`Order Saved Successfully!\nReq No: ${result.reqNo}\nUser: ${result.user}`);
 
       cart = {};
       updateBillDrawer();
       loadPendingKots();
-      document.querySelectorAll('.qty-val').forEach(input => input.value = 0);
+      document.querySelectorAll('.qty-val').forEach(input => { input.value = 0; });
       document.querySelectorAll('.size-row').forEach(row => row.classList.remove('has-qty'));
 
-      if (tableNoInput) tableNoInput.selectedIndex = 0;
-
-      const headcountInput = document.getElementById('headcount-input');
+      if (tableNoInput && tableNoInput.tagName === 'SELECT') tableNoInput.selectedIndex = 0;
       if (headcountInput) {
         headcountInput.value = '';
         headcountInput.readOnly = false;
       }
-
-      document.getElementById('reach-time-input').value = '';
-      document.getElementById('phone-no-input').value = '';
+      if (reachTimeInput) reachTimeInput.value = '';
+      if (phoneInput) phoneInput.value = '';
     } else {
       alert(`Failed to save order: ${result.details || result.error || 'Server Error'}`);
     }
   } catch (err) {
-    console.error("Place Order API Error:", err);
-    alert("Network Error: Could not reach server.");
+    console.error('Place Order API Error:', err);
+    alert('Network Error: Could not reach server.');
   } finally {
-    placeOrderBtn.disabled = false;
-    placeOrderBtn.innerText = "PLACE ORDER";
+    if (placeOrderBtn) {
+      placeOrderBtn.disabled = false;
+      placeOrderBtn.innerText = 'PLACE ORDER';
+    }
   }
 }
 
 function updateBillDrawer() {
   const container = document.getElementById('bill-items-container');
   const totalValEl = document.getElementById('bill-total-val');
+  if (!container || !totalValEl) return;
 
   const keys = Object.keys(cart);
   if (keys.length === 0) {
@@ -795,10 +837,10 @@ function updateBillDrawer() {
     html += `
       <div class="bill-item-row">
         <div class="bill-item-info">
-          <div class="bill-item-name" title="${item.name}">${item.name}</div>
-          <div class="bill-item-size">(${item.size})</div>
+          <div class="bill-item-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+          <div class="bill-item-size">(${escapeHtml(item.size)})</div>
         </div>
-        <div class="bill-qty-badge">${item.qty}</div>
+        <div class="bill-qty-badge">${escapeHtml(item.qty)}</div>
         <div class="bill-item-price">${itemTotal.toFixed(2)}</div>
       </div>
     `;
@@ -809,13 +851,18 @@ function updateBillDrawer() {
 }
 
 function renderCards(items) {
+  if (!gridContainer) return;
+
   if (!items || items.length === 0) {
     gridContainer.innerHTML = '<div class="status-msg">No items available.</div>';
     return;
   }
 
+  const fallbackImg = 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=500&auto=format&fit=crop&q=80';
+
   gridContainer.innerHTML = items.map(item => {
     const fallbackPrice = getValidPrice(item);
+    const itemName = item.item_name || '';
 
     const variations = item.variations || [
       { item_size: 'L', price: fallbackPrice },
@@ -827,22 +874,21 @@ function renderCards(items) {
     const overlayHtml = variations.map(v => {
       const sizeStr = v.item_size || 'STD';
       const priceVal = parseFloat(v.price || fallbackPrice);
-      const safeName = item.item_name.replace(/'/g, "\\'").replace(/"/g, '&quot;');
-      const safeCode = (v.it_code || item.item_name).replace(/'/g, "\\'").replace(/"/g, '&quot;');
-      const cartKey = `${item.item_name}_${sizeStr}`;
+      const codeStr = v.it_code || itemName;
+      const cartKey = `${itemName}_${sizeStr}`;
       const currentVal = cart[cartKey] ? cart[cartKey].qty : 0;
       const hasQtyClass = currentVal > 0 ? 'has-qty' : '';
 
       return `
-        <div class="size-row ${hasQtyClass}" id="row-${cartKey}">
-          <span class="size-code">${sizeStr}</span>
+        <div class="size-row ${hasQtyClass}" id="row-${escapeHtml(cartKey)}">
+          <span class="size-code">${escapeHtml(sizeStr)}</span>
           <div class="size-price-badge">
             <span class="price-tag">${priceVal.toFixed(2)}</span>
           </div>
           <div class="qty-stepper">
-            <button class="qty-btn" onclick="changeQty('${safeName}', '${sizeStr}', ${priceVal}, -1, '${safeCode}')">-</button>
-            <input type="number" id="qty-${cartKey}" class="qty-val" value="${currentVal}" readonly />
-            <button class="qty-btn" onclick="changeQty('${safeName}', '${sizeStr}', ${priceVal}, 1, '${safeCode}')">+</button>
+            <button type="button" class="qty-btn" onclick="changeQty('${escapeJsSingle(itemName)}', '${escapeJsSingle(sizeStr)}', ${priceVal}, -1, '${escapeJsSingle(codeStr)}')">-</button>
+            <input type="number" id="qty-${escapeHtml(cartKey)}" class="qty-val" value="${currentVal}" readonly />
+            <button type="button" class="qty-btn" onclick="changeQty('${escapeJsSingle(itemName)}', '${escapeJsSingle(sizeStr)}', ${priceVal}, 1, '${escapeJsSingle(codeStr)}')">+</button>
           </div>
         </div>
       `;
@@ -852,11 +898,11 @@ function renderCards(items) {
       <div class="category-card">
         <div class="image-wrapper">
           <div class="size-overlay">${overlayHtml}</div>
-          <img src="${item.pic_link || 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=500&auto=format&fit=crop&q=80'}" 
-               alt="${item.item_name}" 
-               onerror="this.src='https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=500&auto=format&fit=crop&q=80'" />
+          <img src="${escapeHtml(item.pic_link || fallbackImg)}"
+               alt="${escapeHtml(itemName)}"
+               onerror="this.src='${fallbackImg}'" />
         </div>
-        <div class="category-name">${item.item_name}</div>
+        <div class="category-name">${escapeHtml(itemName)}</div>
       </div>
     `;
   }).join('');
