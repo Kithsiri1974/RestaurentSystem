@@ -6,8 +6,155 @@
   <title>Neon Dashboard</title>
   <!-- Relative path to load CSS correctly on Vercel -->
   <link rel="stylesheet" href="style.css">
+
+  <!-- Styles for item-by-item KOT SERVED functionality -->
+  <style>
+    .kot-card {
+      border: 1px solid #cbd5e1;
+      border-left: 4px solid #0f172a;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      background: #ffffff;
+      color: #0f172a;
+    }
+
+    .kot-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+
+    .kot-id {
+      font-size: 13px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+
+    .kot-time {
+      font-size: 11px;
+      font-weight: 600;
+      color: #475569;
+    }
+
+    .kot-item {
+      padding: 8px 0;
+      border-top: 1px dashed #e2e8f0;
+    }
+
+    .kot-item:first-of-type {
+      border-top: none;
+      padding-top: 0;
+    }
+
+    .item-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .item-name {
+      font-size: 12px;
+      color: #1e293b;
+      line-height: 1.3;
+      flex: 1;
+    }
+
+    .status-badge {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      white-space: nowrap;
+      text-transform: uppercase;
+    }
+
+    .status-pending {
+      color: #d97706;
+    }
+
+    .status-kitchen {
+      color: #16a34a;
+    }
+
+    .status-handover {
+      color: #dc2626;
+    }
+
+    .status-served {
+      color: #059669;
+    }
+
+    .btn-item-action {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: all 0.2s ease;
+    }
+
+    .btn-mark-served {
+      background-color: #0f172a;
+      color: #ffffff;
+      border: 1px solid #0f172a;
+    }
+
+    .btn-mark-served:hover:not(:disabled) {
+      background-color: #1e293b;
+    }
+
+    .btn-disabled-gate {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-served-done {
+      background-color: #ecfdf5;
+      color: #059669;
+      border: 1px solid #a7f3d0;
+      cursor: default;
+    }
+
+    .btn-close-table {
+      width: 100%;
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid #0f172a;
+      background: #dc2626;
+      color: #ffffff;
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      cursor: pointer;
+      transition: background 0.2s ease;
+    }
+
+    .btn-close-table:hover {
+      background: #b91c1c;
+    }
+  </style>
 </head>
 <body>
+
+  <!-- SYSTEM LOGIN MODAL -->
+  <div id="login-modal" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); display: flex; justify-content: center; align-items: center; z-index: 9999;">
+    <div style="background: #1a1a2e; padding: 30px; border-radius: 10px; border: 1px solid #ff007f; text-align: center; width: 320px; box-shadow: 0 0 20px rgba(255,0,127,0.3);">
+      <h2 style="color: #fff; margin-bottom: 10px; font-family: sans-serif;">System Login</h2>
+      <p style="color: #aaa; font-size: 13px; margin-bottom: 20px; font-family: sans-serif;">Please enter your access code to continue</p>
+      <input type="password" id="user-code-input" placeholder="Enter Code (e.g. a, n)" style="width: 100%; padding: 12px; margin-bottom: 15px; background: #16213e; border: 1px solid #0f3460; color: #fff; border-radius: 5px; text-align: center; font-size: 18px; outline: none;" />
+      <button type="button" id="login-btn" style="width: 100%; padding: 12px; background: #ff007f; color: #fff; border: none; border-radius: 5px; font-weight: bold; font-size: 14px; cursor: pointer;">ENTER SYSTEM</button>
+      <p id="login-error" style="color: #ff4d4d; font-size: 12px; margin-top: 12px; display: none; font-family: sans-serif;"></p>
+    </div>
+  </div>
 
   <!-- TOP CATEGORY SELECTION BAR -->
   <div class="top-category-bar">
@@ -47,10 +194,26 @@
     </div>
   </div>
 
-  <!-- BILL TOGGLE BUTTON -->
+  <!-- PENDING KOTS TOGGLE BUTTON (LEFT SIDE) -->
+  <button class="btn-3d-arrow-left" id="toggle-kot-btn">
+    ► KOT <span class="kot-badge" id="kot-count-badge">0</span>
+  </button>
+
+  <!-- POPUP PENDING KOTS PANEL (LEFT SIDE) -->
+  <div class="kot-popup-panel" id="kot-panel">
+    <div class="bill-title">Pending KOTs <span id="kot-user-label"></span></div>
+    <div class="kot-items-area" id="kot-items-container">
+      <p style="color:#888; font-size: 10px;">No pending KOTs.</p>
+    </div>
+    <div class="kot-footer">
+      <button type="button" class="btn-place-order" id="btn-refresh-kots" onclick="loadPendingKots()">REFRESH KOTS</button>
+    </div>
+  </div>
+
+  <!-- BILL TOGGLE BUTTON (RIGHT SIDE) -->
   <button class="btn-3d-arrow" id="toggle-bill-btn">BILL ◄</button>
 
-  <!-- POPUP BILL PANEL -->
+  <!-- POPUP BILL PANEL (RIGHT SIDE) -->
   <div class="bill-popup-panel" id="bill-panel">
     <div class="bill-title">Current Bill</div>
     <div class="bill-items-area" id="bill-items-container">
@@ -78,9 +241,19 @@
       </div>
 
       <div style="display: flex; flex-direction: column; gap: 4px;">
-        <div class="field-box" id="table-box">
-          <div class="bill-section-label">Table No.</div>
-          <input type="text" class="bill-input" placeholder="e.g. 12" id="table-no-input">
+        <!-- Side-by-side Table No. and Headcount fields -->
+        <div style="display: flex; gap: 8px;">
+          <div class="field-box" id="table-box" style="flex: 1;">
+            <div class="bill-section-label">Table No.</div>
+            <select class="bill-input" id="table-no-input">
+              <option value="" disabled selected>Table No</option>
+            </select>
+          </div>
+
+          <div class="field-box" id="headcount-box" style="flex: 1;">
+            <div class="bill-section-label">Headcount</div>
+            <input type="number" class="bill-input" placeholder="e.g. 4" id="headcount-input" min="1">
+          </div>
         </div>
 
         <div class="field-box" id="reach-time-box" style="display: none;">
@@ -100,5 +273,24 @@
 
   <!-- Relative path to load JS correctly on Vercel -->
   <script src="script.js" defer></script>
+
+  <!-- Helper function to toggle individual KOT item UI to SERVED -->
+  <script>
+    function markKotItemServedUI(buttonEl, statusBadgeId) {
+      // Update button state
+      buttonEl.classList.remove('btn-mark-served', 'btn-disabled-gate');
+      buttonEl.classList.add('btn-served-done');
+      buttonEl.innerHTML = '✓ SERVED';
+      buttonEl.disabled = true;
+
+      // Update status badge
+      const badge = document.getElementById(statusBadgeId);
+      if (badge) {
+        badge.classList.remove('status-pending', 'status-kitchen', 'status-handover');
+        badge.classList.add('status-served');
+        badge.textContent = 'SERVED ✓';
+      }
+    }
+  </script>
 </body>
 </html>
