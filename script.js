@@ -1,60 +1,499 @@
-// State Variables
+const tabs = document.querySelectorAll('.top-tab');
+const subCatContainer = document.getElementById('sub-cat-container');
+const gridContainer = document.getElementById('grid-container');
+const dashboardContainer = document.getElementById('dashboard-container');
+const toggleBillBtn = document.getElementById('toggle-bill-btn');
+const billPanel = document.getElementById('bill-panel');
+const toggleKotBtn = document.getElementById('toggle-kot-btn');
+const kotPanel = document.getElementById('kot-panel');
+const todaySpecialTrack = document.getElementById('today-special-track');
+
+// Authentication state tracking
+let currentUserCode = '';
+let currentUserName = '';
+
 let selectedPaymentMethod = 'cash';
 let isAlreadyEntered = true;
+let isKotDrawerOpen = false;
+let isLoadingKots = false;
 let allCurrentData = [];
 let cart = {};
+let groupedKotsCache = [];
+let closedKotGroupKeys = new Set();
 
-// UI Element Helpers
-const getEl = (id) => document.getElementById(id);
+function syncKotDrawerHeader(count) {
+  if (kotPanel) {
+    const panelTitle = kotPanel.querySelector('.bill-title');
+    if (panelTitle) {
+      panelTitle.textContent = currentUserName
+        ? `Pending KOTs (${currentUserName})`
+        : 'Pending KOTs';
+    }
+  }
 
-// Drawer Toggle Functionality
-function initBillDrawer() {
-  const toggleBillBtn = getEl('toggle-bill-btn');
-  const billPanel = getEl('bill-panel');
-  if (toggleBillBtn && billPanel) {
-    toggleBillBtn.addEventListener('click', () => {
-      billPanel.classList.toggle('active');
-      toggleBillBtn.classList.toggle('active');
-    });
+  if (toggleKotBtn) {
+    const badge = document.getElementById('kot-count-badge');
+    const resolvedCount = count !== undefined ? count : (badge ? badge.textContent : '0');
+    toggleKotBtn.innerHTML = `${isKotDrawerOpen ? '◄ KOT' : '► KOT'} <span class="kot-badge" id="kot-count-badge">${resolvedCount}</span>`;
   }
 }
 
-// Payment Selection Handler
-window.selectPayment = function(method) {
-  selectedPaymentMethod = method;
-  const cashBtn = getEl('pay-cash-btn');
-  const cardBtn = getEl('pay-card-btn');
-  if (cashBtn) cashBtn.classList.toggle('active', method === 'cash');
-  if (cardBtn) cardBtn.classList.toggle('active', method === 'card');
-};
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
-// Dining Location Handler
-window.setEnteredStatus = function(entered) {
+function isHandoverStatus(rawStatus) {
+  const normalized = String(rawStatus || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  return normalized === 'HNDTO STU' || normalized === 'HND TO STU';
+}
+
+function closeKotTable(encodedGroupKey) {
+  const groupKey = decodeURIComponent(encodedGroupKey || '');
+  if (!groupKey) return;
+
+  closedKotGroupKeys.add(groupKey);
+  groupedKotsCache = groupedKotsCache.filter(g => g.groupKey !== groupKey);
+  renderGroupedKots();
+}
+
+// Handle System Login Verification
+document.addEventListener('DOMContentLoaded', () => {
+  const loginBtn = document.getElementById('login-btn');
+  const userCodeInput = document.getElementById('user-code-input');
+  const loginModal = document.getElementById('login-modal');
+  const loginError = document.getElementById('login-error');
+
+  syncKotDrawerHeader('0');
+
+  const handleLogin = async () => {
+    const code = userCodeInput.value.trim();
+    if (!code) {
+      loginError.innerText = "Please enter an access code.";
+      loginError.style.display = 'block';
+      return;
+    }
+
+    try {
+      loginBtn.disabled = true;
+      loginBtn.innerText = "VERIFYING...";
+      loginError.style.display = 'none';
+
+      const response = await fetch('/api/verify-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code })
+      });
+
+      const result = await response.json();
+      console.log("Login Response:", result);
+
+      if (response.ok && result.success) {
+        currentUserCode = result.code;
+        currentUserName = result.user;
+        loginModal.style.display = 'none';
+        syncKotDrawerHeader();
+
+        // Load application data after successful login
+        loadTodaySpecial();
+        loadPendingKots();
+        const activeTab = document.querySelector('.top-tab.active');
+        if (activeTab) {
+          const itemType = activeTab.getAttribute('data-type');
+          const glow = activeTab.getAttribute('data-glow');
+          const border = activeTab.getAttribute('data-border');
+          loadCategoryData(itemType, glow, border);
+        }
+      } else {
+        loginError.innerText = result.error || "Invalid access code.";
+        loginError.style.display = 'block';
+      }
+    } catch (err) {
+      console.error("Login Network Error:", err);
+      loginError.innerText = "Network error. Could not verify code.";
+      loginError.style.display = 'block';
+    } finally {
+      loginBtn.disabled = false;
+      loginBtn.innerText = "ENTER SYSTEM";
+    }
+  };
+
+  if (loginBtn) {
+    loginBtn.addEventListener('click', handleLogin);
+  }
+
+  if (userCodeInput) {
+    userCodeInput.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') {
+        handleLogin();
+      }
+    });
+  }
+
+  // Populate Table Number Dropdown (1 to 20) and handle selection
+  const tableNoInput = document.getElementById('table-no-input');
+  const headcountInput = document.getElementById('headcount-input');
+
+  if (tableNoInput) {
+    if (tableNoInput.tagName === 'SELECT') {
+      tableNoInput.innerHTML = '<option value="" disabled selected>Table No</option>';
+      for (let i = 1; i <= 20; i++) {
+        const option = document.createElement('option');
+        option.value = i;
+        option.textContent = i;
+        tableNoInput.appendChild(option);
+      }
+    }
+
+    const fetchHeadcount = async () => {
+      const tableNo = tableNoInput.value.trim();
+      if (!tableNo) return;
+
+      try {
+        const response = await fetch(`/api/table-status/${encodeURIComponent(tableNo)}`);
+        const data = await response.json();
+
+        if (data.success && data.headcount) {
+          headcountInput.value = data.headcount;
+          headcountInput.readOnly = false;
+        } else {
+          headcountInput.value = '';
+          headcountInput.readOnly = false;
+        }
+      } catch (err) {
+        console.error("Failed to fetch table headcount:", err);
+      } finally {
+        if (headcountInput) {
+          headcountInput.focus();
+          headcountInput.select();
+        }
+      }
+    };
+
+    tableNoInput.addEventListener('change', fetchHeadcount);
+  }
+});
+
+// BILL DRAWER TOGGLE (RIGHT SIDE)
+toggleBillBtn.addEventListener('click', () => {
+  billPanel.classList.toggle('active');
+  toggleBillBtn.classList.toggle('active');
+});
+
+// KOT DRAWER TOGGLE (LEFT SIDE)
+function setKotDrawerOpen(open) {
+  isKotDrawerOpen = Boolean(open);
+  if (kotPanel) kotPanel.classList.toggle('active', isKotDrawerOpen);
+  if (toggleKotBtn) toggleKotBtn.classList.toggle('active', isKotDrawerOpen);
+  syncKotDrawerHeader();
+}
+
+if (toggleKotBtn) {
+  toggleKotBtn.addEventListener('click', () => {
+    setKotDrawerOpen(!isKotDrawerOpen);
+    if (isKotDrawerOpen) {
+      loadPendingKots();
+    }
+  });
+}
+
+function countUnservedKots(groups) {
+  return groups.reduce((acc, group) => {
+    if (closedKotGroupKeys.has(group.groupKey)) return acc;
+    return acc + 1;
+  }, 0);
+}
+
+function renderGroupedKots() {
+  const container = document.getElementById('kot-items-container');
+  if (!container) return;
+
+  const visibleGroups = groupedKotsCache.filter(group => !closedKotGroupKeys.has(group.groupKey));
+  syncKotDrawerHeader(countUnservedKots(visibleGroups));
+
+  if (visibleGroups.length === 0) {
+    container.innerHTML = '<p style="color:#888; font-size: 10px;">No pending KOTs.</p>';
+    return;
+  }
+
+  container.innerHTML = visibleGroups.map((group) => {
+    const tableLabel = group.table_no ? `T${group.table_no}` : 'TAK';
+    const payLabel = Array.from(group.pay_methods).join('/');
+    const ticketSummary = group.reqNos.length === 1
+      ? `#${group.reqNos[0]}`
+      : `${group.reqNos.length} KOTs`;
+
+    const timeLabel = group.latestTime
+      ? new Date(group.latestTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '';
+
+    const allItemsServed = group.items.length > 0 && group.items.every(
+      item => String(item.status || '').trim().toUpperCase() === 'SERVED'
+    );
+
+    const itemsHtml = group.items.map((item, itemIdx) => {
+      const rawStatus = String(item.status || 'PENDING').trim();
+      const statusUpper = rawStatus.toUpperCase();
+      const isServed = statusUpper === 'SERVED';
+      const isKitchen = statusUpper === 'KITCHEN';
+      const isHandover = isHandoverStatus(rawStatus);
+      const size = item.item_size ? ` (${item.item_size})` : '';
+      const badgeClass = isServed
+        ? 'status-served'
+        : (isHandover ? 'status-handover' : (isKitchen ? 'status-kitchen' : 'status-pending'));
+      const badgeText = isServed ? 'SERVED ✓' : rawStatus;
+      const badgeId = `kot-status-${group.groupKey}-${itemIdx}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+      let actionHtml = '';
+      if (!allItemsServed) {
+        const canMarkServed = !isServed && isHandover;
+        const btnClass = isServed
+          ? 'btn-served-done'
+          : (canMarkServed ? 'btn-mark-served' : 'btn-mark-served btn-disabled-gate');
+        const btnLabel = isServed
+          ? '✓ SERVED'
+          : (canMarkServed ? '☐ MARK SERVED' : 'WAIT HND TO STU');
+        const disabledAttr = canMarkServed ? '' : 'disabled';
+
+        actionHtml = `
+          <button
+            type="button"
+            class="btn-item-action ${btnClass}"
+            ${disabledAttr}
+            onclick="markKotItemServed('${encodeURIComponent(group.groupKey)}', ${itemIdx}, this, '${badgeId}')"
+          >
+            ${btnLabel}
+          </button>
+        `;
+      }
+
+      return `
+        <div class="kot-item">
+          <div class="item-row">
+            <div class="item-name">${escapeHtml(item.qty)}× ${escapeHtml(item.it_desc)}${escapeHtml(size)}</div>
+            <div class="status-badge ${badgeClass}" id="${badgeId}">${escapeHtml(badgeText)}</div>
+          </div>
+          ${actionHtml}
+        </div>
+      `;
+    }).join('');
+
+    const closeTableHtml = allItemsServed
+      ? `
+        <button
+          type="button"
+          class="btn-close-table"
+          onclick="closeKotTable('${encodeURIComponent(group.groupKey)}')"
+        >
+          Close the table
+        </button>
+      `
+      : '';
+
+    return `
+      <div class="kot-card" data-group-key="${escapeHtml(encodeURIComponent(group.groupKey))}">
+        <div class="kot-header">
+          <div class="kot-id">${escapeHtml(tableLabel)} • ${escapeHtml(ticketSummary)} ${escapeHtml(payLabel)}</div>
+          ${timeLabel ? `<div class="kot-time">${escapeHtml(timeLabel)}</div>` : ''}
+        </div>
+        ${itemsHtml}
+        ${closeTableHtml}
+      </div>
+    `;
+  }).join('');
+}
+
+// LOAD & RENDER PENDING KOTS (READ-ONLY GET, GROUPED BY TABLE, FILTERED BY LOGGED USER)
+async function loadPendingKots() {
+  const container = document.getElementById('kot-items-container');
+  const refreshBtn = document.getElementById('btn-refresh-kots');
+  if (!container || isLoadingKots) return;
+
+  isLoadingKots = true;
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = 'REFRESHING...';
+  }
+
+  try {
+    const params = new URLSearchParams();
+    if (currentUserName) params.set('user', currentUserName);
+    if (currentUserCode) params.set('code', currentUserCode);
+
+    const queryString = params.toString();
+    const url = queryString ? `/api/pending-kots?${queryString}` : '/api/pending-kots';
+
+    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+
+    const data = await res.json();
+    const rawKots = Array.isArray(data) ? data : (data.kots || []);
+
+    const tableMap = new Map();
+
+    for (const kot of rawKots) {
+      const reqNo = String(kot.req_no || kot.reqNo || '').trim();
+      const rawTable = String(kot.table_no || '').trim();
+      const normalizedTable = rawTable.toLowerCase();
+      const isNonTable = !rawTable || ['pre-order', 'takeaway', 'na', 'n/a', 'none'].includes(normalizedTable);
+      const groupKey = isNonTable ? `REQ:${reqNo}` : `TABLE:${normalizedTable}`;
+
+      if (!tableMap.has(groupKey)) {
+        tableMap.set(groupKey, {
+          groupKey,
+          table_no: isNonTable ? '' : rawTable,
+          reqNos: reqNo ? [reqNo] : [],
+          pay_methods: new Set(kot.pay_method ? [String(kot.pay_method).toUpperCase()] : []),
+          latestTime: kot.reach_time || kot.req_date || '',
+          items: []
+        });
+      }
+
+      const group = tableMap.get(groupKey);
+      if (reqNo && !group.reqNos.includes(reqNo)) {
+        group.reqNos.push(reqNo);
+      }
+      if (kot.pay_method) {
+        group.pay_methods.add(String(kot.pay_method).toUpperCase());
+      }
+
+      const candidateTime = kot.reach_time || kot.req_date || '';
+      if (candidateTime && (!group.latestTime || new Date(candidateTime) > new Date(group.latestTime))) {
+        group.latestTime = candidateTime;
+      }
+
+      for (const item of (kot.items || [])) {
+        const rawStatus = String(item.status || '').trim();
+        const statusUpper = rawStatus.toUpperCase();
+        const isServed = statusUpper === 'SERVED' || item.served === true || item.req_served === true;
+        const isReady = item.req_ok === true || kot.req_ok === true;
+
+        group.items.push({
+          id: item.id ?? item.line_id ?? null,
+          req_no: String(item.req_no || reqNo || '').trim(),
+          it_code: String(item.it_code || '').trim(),
+          it_desc: item.it_desc || item.item_name || 'Item',
+          item_size: String(item.item_size || '').trim(),
+          qty: parseFloat(item.qty) || 1,
+          status: isServed ? 'SERVED' : (rawStatus || (isReady ? 'READY' : 'PENDING'))
+        });
+      }
+    }
+
+    groupedKotsCache = Array.from(tableMap.values()).filter(
+      group => !closedKotGroupKeys.has(group.groupKey)
+    );
+    renderGroupedKots();
+  } catch (err) {
+    console.error('Pending KOTs Fetch Error:', err);
+    container.innerHTML = '<p style="color:#c0392b; font-size: 10px;">Failed to load KOTs.</p>';
+  } finally {
+    isLoadingKots = false;
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = 'REFRESH KOTS';
+    }
+  }
+}
+
+// MARK A SINGLE KOT ITEM AS SERVED AND PERSIST TO BACKEND
+async function markKotItemServed(encodedGroupKey, itemIdx, btnEl, statusBadgeId) {
+  const groupKey = decodeURIComponent(encodedGroupKey || '');
+  const group = groupedKotsCache.find(g => g.groupKey === groupKey);
+  if (!group || !group.items[itemIdx]) return;
+
+  const item = group.items[itemIdx];
+  if (!isHandoverStatus(item.status)) return;
+
+  const targetReqNo = String(item.req_no || (group.reqNos.length === 1 ? group.reqNos[0] : '') || '').trim();
+
+  try {
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = 'SAVING...';
+    }
+
+    const res = await fetch('/api/kot/serve-item', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: item.id,
+        reqNo: targetReqNo,
+        itCode: item.it_code,
+        itemName: item.it_desc,
+        itemSize: item.item_size,
+        status: 'SERVED',
+        userCode: currentUserCode
+      })
+    });
+
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.success === false) {
+      throw new Error(result.error || `HTTP error! status: ${res.status}`);
+    }
+
+    // Update local state immediately
+    item.status = result.item?.status || 'SERVED';
+    if (result.item?.row_id) {
+      item.id = result.item.row_id;
+    }
+
+    if (typeof window.markKotItemServedUI === 'function' && btnEl) {
+      window.markKotItemServedUI(btnEl, statusBadgeId);
+    }
+
+    // Re-render so "Close the table" appears when all items in the group are SERVED
+    renderGroupedKots();
+  } catch (err) {
+    console.error('Mark KOT Item Served Error:', err);
+    alert(`Could not mark item as SERVED: ${err.message}`);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = '☐ MARK SERVED';
+    }
+  }
+}
+
+function selectPayment(method) {
+  selectedPaymentMethod = method;
+  document.getElementById('pay-cash-btn').classList.toggle('active', method === 'cash');
+  document.getElementById('pay-card-btn').classList.toggle('active', method === 'card');
+}
+
+function setEnteredStatus(entered) {
   isAlreadyEntered = entered;
 
-  const yesBtn = getEl('entered-yes-btn');
-  const noBtn = getEl('entered-no-btn');
-  if (yesBtn) yesBtn.classList.toggle('active', entered);
-  if (noBtn) noBtn.classList.toggle('active', !entered);
+  document.getElementById('entered-yes-btn').classList.toggle('active', entered);
+  document.getElementById('entered-no-btn').classList.toggle('active', !entered);
 
-  const tableBox = getEl('table-box');
-  const reachTimeBox = getEl('reach-time-box');
-  const reachInput = getEl('reach-time-input');
-  const tableInput = getEl('table-no-input');
+  const tableBox = document.getElementById('table-box');
+  const reachTimeBox = document.getElementById('reach-time-box');
+  const headcountInput = document.getElementById('headcount-input');
 
   if (entered) {
-    if (tableBox) tableBox.style.display = 'flex';
-    if (reachTimeBox) reachTimeBox.style.display = 'none';
-    if (reachInput) reachInput.value = '';
+    tableBox.style.display = 'flex';
+    reachTimeBox.style.display = 'none';
+    document.getElementById('reach-time-input').value = '';
   } else {
-    if (tableBox) tableBox.style.display = 'none';
-    if (reachTimeBox) reachTimeBox.style.display = 'flex';
-    if (tableInput) tableInput.value = '';
+    tableBox.style.display = 'none';
+    reachTimeBox.style.display = 'flex';
+    const tableNoInput = document.getElementById('table-no-input');
+    if (tableNoInput) tableNoInput.value = '';
+    if (headcountInput) {
+      headcountInput.value = '';
+      headcountInput.readOnly = false;
+    }
   }
-};
+}
 
-// Phone Input Formatting
-window.formatPhoneNumber = function(input) {
+function formatPhoneNumber(input) {
   let digits = input.value.replace(/\D/g, '');
   if (digits.length > 10) digits = digits.substring(0, 10);
 
@@ -63,9 +502,8 @@ window.formatPhoneNumber = function(input) {
   } else {
     input.value = digits;
   }
-};
+}
 
-// Valid Price Fallback Helper
 function getValidPrice(item) {
   if (item.price !== undefined && item.price !== null && parseFloat(item.price) > 0) {
     return parseFloat(item.price);
@@ -83,11 +521,7 @@ function getValidPrice(item) {
   return 0;
 }
 
-// Fetch Today Specials
 async function loadTodaySpecial() {
-  const todaySpecialTrack = getEl('today-special-track');
-  if (!todaySpecialTrack) return;
-
   try {
     const res = await fetch(`/api/stock-mast?td_special=yes`);
     if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
@@ -135,9 +569,7 @@ async function loadTodaySpecial() {
   }
 }
 
-// Special Item Search & Scroll
-window.selectSpecialItem = async function(itemName, itemType, itemCat) {
-  const tabs = document.querySelectorAll('.top-tab');
+async function selectSpecialItem(itemName, itemType, itemCat) {
   const currentActiveTab = document.querySelector('.top-tab.active');
   const currentType = currentActiveTab ? currentActiveTab.getAttribute('data-type') : null;
   const targetTab = Array.from(tabs).find(t => t.getAttribute('data-type') === itemType);
@@ -146,14 +578,13 @@ window.selectSpecialItem = async function(itemName, itemType, itemCat) {
     tabs.forEach(t => t.classList.remove('active'));
     targetTab.classList.add('active');
 
-    const glow = targetTab.getAttribute('data-glow') || 'rgba(255,255,255,0.2)';
-    const border = targetTab.getAttribute('data-border') || '#444';
+    const glow = targetTab.getAttribute('data-glow');
+    const border = targetTab.getAttribute('data-border');
 
     await loadCategoryData(itemType, glow, border);
   }
 
-  const subCatContainer = getEl('sub-cat-container');
-  if (itemCat && subCatContainer) {
+  if (itemCat) {
     const subCatTabs = subCatContainer.querySelectorAll('.sub-cat-item');
     subCatTabs.forEach(sub => {
       if (sub.innerText.trim().toLowerCase() === itemCat.trim().toLowerCase()) {
@@ -163,8 +594,6 @@ window.selectSpecialItem = async function(itemName, itemType, itemCat) {
   }
 
   setTimeout(() => {
-    const gridContainer = getEl('grid-container');
-    if (!gridContainer) return;
     const cards = gridContainer.querySelectorAll('.category-card');
     cards.forEach(card => {
       const nameEl = card.querySelector('.category-name');
@@ -172,8 +601,8 @@ window.selectSpecialItem = async function(itemName, itemType, itemCat) {
         card.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
         card.style.transition = 'all 0.3s ease';
-        card.style.borderColor = 'var(--neon-yellow, #ffff00)';
-        card.style.boxShadow = '0 0 25px var(--neon-yellow, #ffff00)';
+        card.style.borderColor = 'var(--neon-yellow)';
+        card.style.boxShadow = '0 0 25px var(--neon-yellow)';
 
         setTimeout(() => {
           card.style.borderColor = '';
@@ -182,79 +611,67 @@ window.selectSpecialItem = async function(itemName, itemType, itemCat) {
       }
     });
   }, 120);
-};
+}
 
-// Load Primary Category Stock Items
 async function loadCategoryData(type, glowColor, borderColor) {
-  const dashboardContainer = getEl('dashboard-container');
-  const subCatContainer = getEl('sub-cat-container');
-  const gridContainer = getEl('grid-container');
-
-  if (dashboardContainer) {
+  try {
     dashboardContainer.style.boxShadow = `0 0 30px ${glowColor}`;
     dashboardContainer.style.borderColor = borderColor;
-  }
 
-  if (subCatContainer) subCatContainer.innerHTML = '<div class="status-msg">Loading...</div>';
-  if (gridContainer) gridContainer.innerHTML = '<div class="status-msg">Loading...</div>';
+    subCatContainer.innerHTML = '<div class="status-msg">Loading...</div>';
+    gridContainer.innerHTML = '<div class="status-msg">Loading...</div>';
 
-  try {
-    const fetchUrl = type ? `/api/stock-mast?item_type=${encodeURIComponent(type)}` : `/api/stock-mast`;
-    const res = await fetch(fetchUrl);
+    const res = await fetch(`/api/stock-mast?item_type=${type}`);
     if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
 
     const data = await res.json();
     allCurrentData = data;
 
     if (!data || data.length === 0) {
-      if (subCatContainer) subCatContainer.innerHTML = '<div class="status-msg">No categories</div>';
-      if (gridContainer) gridContainer.innerHTML = '<div class="status-msg">No items found.</div>';
+      subCatContainer.innerHTML = '<div class="status-msg">No categories</div>';
+      gridContainer.innerHTML = '<div class="status-msg">No items found.</div>';
       return;
     }
 
     const categories = [...new Set(data.map(item => item.item_cat))].filter(Boolean);
 
-    if (subCatContainer) {
-      subCatContainer.innerHTML = categories.map((cat, idx) => `
-        <div class="sub-cat-item ${idx === 0 ? 'active' : ''}" onclick="filterBySubCat('${cat}', this)">
-          ${cat}
-        </div>
-      `).join('');
-    }
+    subCatContainer.innerHTML = categories.map((cat, idx) => `
+      <div class="sub-cat-item ${idx === 0 ? 'active' : ''}" onclick="filterBySubCat('${cat}', this)">
+        ${cat}
+      </div>
+    `).join('');
 
     if (categories.length > 0) {
-      filterBySubCat(categories[0], subCatContainer ? subCatContainer.querySelector('.sub-cat-item') : null);
+      filterBySubCat(categories[0], subCatContainer.querySelector('.sub-cat-item'));
     } else {
       renderCards(data);
     }
 
   } catch (err) {
     console.error("Fetch Error:", err);
-    if (subCatContainer) subCatContainer.innerHTML = '<div class="status-msg">Error</div>';
-    if (gridContainer) gridContainer.innerHTML = `<div class="status-msg">Failed to load data.</div>`;
+    subCatContainer.innerHTML = '<div class="status-msg">Error</div>';
+    gridContainer.innerHTML = `<div class="status-msg">Failed to load data.</div>`;
   }
 }
 
-// Subcategory Filter
-window.filterBySubCat = function(category, element) {
+function filterBySubCat(category, element) {
   document.querySelectorAll('.sub-cat-item').forEach(el => el.classList.remove('active'));
   if (element) element.classList.add('active');
 
   const filtered = allCurrentData.filter(item => item.item_cat === category);
   renderCards(filtered);
-};
+}
 
-// Quantity Stepper Handler
-window.changeQty = function(itemName, sizeStr, priceVal, delta, itCode) {
+function changeQty(itemName, sizeStr, priceVal, delta, itCode) {
   const cartKey = `${itemName}_${sizeStr}`;
-  const inputEl = getEl(`qty-${cartKey}`);
-  const rowEl = getEl(`row-${cartKey}`);
+  const inputEl = document.getElementById(`qty-${cartKey}`);
+  const rowEl = document.getElementById(`row-${cartKey}`);
 
-  let currentQty = inputEl ? (parseInt(inputEl.value) || 0) : 0;
+  let currentQty = parseInt(inputEl.value) || 0;
   currentQty += delta;
   if (currentQty < 0) currentQty = 0;
 
-  if (inputEl) inputEl.value = currentQty;
+  inputEl.value = currentQty;
 
   if (currentQty > 0) {
     cart[cartKey] = { name: itemName, size: sizeStr, price: priceVal, qty: currentQty, it_code: itCode || itemName };
@@ -265,23 +682,20 @@ window.changeQty = function(itemName, sizeStr, priceVal, delta, itCode) {
   }
 
   updateBillDrawer();
-};
+}
 
-// Order Submission
-window.placeOrder = async function() {
+async function placeOrder() {
   const keys = Object.keys(cart);
   if (keys.length === 0) {
     alert("Please add at least one item to place an order.");
     return;
   }
 
-  const phoneInput = getEl('phone-no-input');
-  const reachInput = getEl('reach-time-input');
-  const tableInput = getEl('table-no-input');
-
-  const rawPhoneNo = phoneInput ? phoneInput.value.replace(/\s+/g, '').trim() : '';
-  const reachTime = reachInput ? reachInput.value : '';
-  const tableNo = tableInput ? tableInput.value.trim() : '';
+  const rawPhoneNo = document.getElementById('phone-no-input').value.replace(/\s+/g, '').trim();
+  const reachTime = document.getElementById('reach-time-input').value;
+  const tableNoInput = document.getElementById('table-no-input');
+  const tableNo = tableNoInput ? tableNoInput.value.trim() : '';
+  const headcountVal = document.getElementById('headcount-input').value.trim();
 
   if (isAlreadyEntered) {
     if (!tableNo) {
@@ -295,7 +709,7 @@ window.placeOrder = async function() {
     }
   }
 
-  const placeOrderBtn = getEl('btn-place-order');
+  const placeOrderBtn = document.getElementById('btn-place-order');
 
   const itemsArray = keys.map(key => ({
     name: cart[key].name,
@@ -306,20 +720,22 @@ window.placeOrder = async function() {
   }));
 
   try {
-    if (placeOrderBtn) {
-      placeOrderBtn.disabled = true;
-      placeOrderBtn.innerText = "SAVING...";
-    }
+    placeOrderBtn.disabled = true;
+    placeOrderBtn.innerText = "SAVING...";
 
     const response = await fetch('/api/place-order', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json'
+      },
       body: JSON.stringify({
         alreadyEntered: isAlreadyEntered,
         tableNo: isAlreadyEntered ? tableNo : null,
+        headcount: isAlreadyEntered && headcountVal ? parseInt(headcountVal) : null,
         reachTime: !isAlreadyEntered ? reachTime : null,
         phoneNo: rawPhoneNo,
         paymentMethod: selectedPaymentMethod,
+        userCode: currentUserCode,
         items: itemsArray
       })
     });
@@ -327,15 +743,24 @@ window.placeOrder = async function() {
     const result = await response.json();
 
     if (response.ok && result.success) {
-      alert(`Order Saved Successfully!\nReq No: ${result.reqNo}`);
+      alert(`Order Saved Successfully!\nReq No: ${result.reqNo}\nUser: ${result.user}`);
 
       cart = {};
       updateBillDrawer();
+      loadPendingKots();
       document.querySelectorAll('.qty-val').forEach(input => input.value = 0);
       document.querySelectorAll('.size-row').forEach(row => row.classList.remove('has-qty'));
-      if (tableInput) tableInput.value = '';
-      if (reachInput) reachInput.value = '';
-      if (phoneInput) phoneInput.value = '';
+
+      if (tableNoInput) tableNoInput.selectedIndex = 0;
+
+      const headcountInput = document.getElementById('headcount-input');
+      if (headcountInput) {
+        headcountInput.value = '';
+        headcountInput.readOnly = false;
+      }
+
+      document.getElementById('reach-time-input').value = '';
+      document.getElementById('phone-no-input').value = '';
     } else {
       alert(`Failed to save order: ${result.details || result.error || 'Server Error'}`);
     }
@@ -343,22 +768,19 @@ window.placeOrder = async function() {
     console.error("Place Order API Error:", err);
     alert("Network Error: Could not reach server.");
   } finally {
-    if (placeOrderBtn) {
-      placeOrderBtn.disabled = false;
-      placeOrderBtn.innerText = "PLACE ORDER";
-    }
+    placeOrderBtn.disabled = false;
+    placeOrderBtn.innerText = "PLACE ORDER";
   }
-};
+}
 
-// Bill Drawer UI Refresh
 function updateBillDrawer() {
-  const container = getEl('bill-items-container');
-  const totalValEl = getEl('bill-total-val');
+  const container = document.getElementById('bill-items-container');
+  const totalValEl = document.getElementById('bill-total-val');
 
   const keys = Object.keys(cart);
   if (keys.length === 0) {
-    if (container) container.innerHTML = '<p style="color:#888; font-size: 10px;">No items selected.</p>';
-    if (totalValEl) totalValEl.innerText = '0.00';
+    container.innerHTML = '<p style="color:#888; font-size: 10px;">No items selected.</p>';
+    totalValEl.innerText = '0.00';
     return;
   }
 
@@ -382,15 +804,11 @@ function updateBillDrawer() {
     `;
   });
 
-  if (container) container.innerHTML = html;
-  if (totalValEl) totalValEl.innerText = grandTotal.toFixed(2);
+  container.innerHTML = html;
+  totalValEl.innerText = grandTotal.toFixed(2);
 }
 
-// Render Grid Item Cards
 function renderCards(items) {
-  const gridContainer = getEl('grid-container');
-  if (!gridContainer) return;
-
   if (!items || items.length === 0) {
     gridContainer.innerHTML = '<div class="status-msg">No items available.</div>';
     return;
@@ -400,7 +818,10 @@ function renderCards(items) {
     const fallbackPrice = getValidPrice(item);
 
     const variations = item.variations || [
-      { item_size: 'STD', price: fallbackPrice }
+      { item_size: 'L', price: fallbackPrice },
+      { item_size: 'M', price: fallbackPrice },
+      { item_size: 'S', price: fallbackPrice },
+      { item_size: 'XS', price: fallbackPrice }
     ];
 
     const overlayHtml = variations.map(v => {
@@ -441,38 +862,14 @@ function renderCards(items) {
   }).join('');
 }
 
-// Initialization & Tab Binding
-document.addEventListener('DOMContentLoaded', () => {
-  initBillDrawer();
-  loadTodaySpecial();
+tabs.forEach(tab => {
+  tab.addEventListener('click', () => {
+    tabs.forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
 
-  const tabs = document.querySelectorAll('.top-tab');
-
-  tabs.forEach(tab => {
-    tab.addEventListener('click', () => {
-      tabs.forEach(t => t.classList.remove('active'));
-      tab.classList.add('active');
-
-      const itemType = tab.getAttribute('data-type');
-      const glow = tab.getAttribute('data-glow') || 'rgba(255,255,255,0.2)';
-      const border = tab.getAttribute('data-border') || '#444';
-      loadCategoryData(itemType, glow, border);
-    });
-  });
-
-  // Select active tab or fall back to the first tab
-  let activeTab = document.querySelector('.top-tab.active');
-  if (!activeTab && tabs.length > 0) {
-    activeTab = tabs[0];
-    activeTab.classList.add('active');
-  }
-
-  if (activeTab) {
-    const itemType = activeTab.getAttribute('data-type');
-    const glow = activeTab.getAttribute('data-glow') || 'rgba(255,255,255,0.2)';
-    const border = activeTab.getAttribute('data-border') || '#444';
+    const itemType = tab.getAttribute('data-type');
+    const glow = tab.getAttribute('data-glow');
+    const border = tab.getAttribute('data-border');
     loadCategoryData(itemType, glow, border);
-  } else {
-    loadCategoryData('', 'rgba(255,255,255,0.2)', '#444');
-  }
+  });
 });
